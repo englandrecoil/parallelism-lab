@@ -1,11 +1,21 @@
 from threading import Thread
 from queue import Queue
 import time
+import logging
+
+logging.basicConfig(
+    filename="errors.log",
+    level=logging.WARNING,
+    format="%(asctime)s | %(threadName)s | %(levelname)s | %(message)s"
+)
 
 class ThreadPool:
-    def __init__(self, size):
+    def __init__(self, size, retry_count=3, backoff=0.1):
         if size < 1:
             raise ValueError("size must be at least 1")
+
+        self.retry_count = retry_count
+        self.backoff = backoff
 
         # Общая очередь задач
         self.tasks = Queue(maxsize=10_000)
@@ -32,10 +42,25 @@ class ThreadPool:
                     return
 
                 func, arg = task
-                func(arg)
 
-            except Exception as error:
-                print("task error:", error)
+                for attempt in range(self.retry_count + 1):
+                    try:
+                        func(arg)
+                        break
+
+                    except Exception:
+                        if attempt == self.retry_count:
+                            logging.exception("Task failed: %r", task)
+                            break
+
+                        delay = self.backoff * (2 ** attempt)
+
+                        logging.warning(
+                            "Task %r failed. Retry %d in %.2f sec",
+                            task, attempt + 1, delay
+                        )
+
+                        time.sleep(delay)
 
             finally:
                 self.tasks.task_done()
@@ -56,7 +81,18 @@ class ThreadPool:
 def main():
     done = bytearray(1000000)
 
+    attempts = 0
+
     def task(i):
+        nonlocal attempts
+
+        if i == 100:
+            attempts += 1
+            print(f"Attempt {attempts}")
+
+            if attempts < 10:
+                raise ValueError("Test error")
+
         done[i] = 1
 
     pool = ThreadPool(4)
@@ -70,7 +106,7 @@ def main():
         print("Tasks done:", sum(done))
 
         print("Pause for 3 sec...")
-        time.sleep(5)
+        time.sleep(3)
 
         # Вторая партия задач
         for i in range(500000, 1000000):
